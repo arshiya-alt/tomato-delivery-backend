@@ -8,6 +8,13 @@
       "when": 1798119545993,
       "tag": "0000_pink_ultimates",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "5",
+      "when": 1798125078097,
+      "tag": "0001_condemned_richard_fisk",
+      "breakpoints": true
     }
   ]
 }
