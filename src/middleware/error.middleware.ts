@@ -4,6 +4,8 @@ import {
   NextFunction,
 } from "express";
 
+import { ZodError } from "zod";
+
 export class AppError extends Error {
   constructor(
     public statusCode: number,
@@ -31,6 +33,19 @@ export const errorMiddleware = (
     });
     return;
   }
+
+  if (err instanceof ZodError) {
+    res.status(400).json({
+      success: false,
+      error: {
+        code: "VALIDATION_ERROR",
+        message: "Invalid request data",
+        details: err.issues,
+      },
+    });
+    return;
+  }
+
 
   console.error("Unexpected error:", err);
 

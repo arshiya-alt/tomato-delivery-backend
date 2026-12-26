@@ -1,0 +1,1 @@
+ALTER TABLE `idempotency_keys` ADD `request_hash` varchar(64) NOT NULL;

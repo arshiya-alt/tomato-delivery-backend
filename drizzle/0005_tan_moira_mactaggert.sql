@@ -1,0 +1,1 @@
+ALTER TABLE `orders` ADD `payment_status` enum('PENDING','SUCCEEDED','FAILED') DEFAULT 'PENDING' NOT NULL;

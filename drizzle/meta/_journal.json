@@ -15,6 +15,41 @@
       "when": 1798125078097,
       "tag": "0001_condemned_richard_fisk",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1798197244124,
+      "tag": "0002_yellow_moon_knight",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "5",
+      "when": 1798198800233,
+      "tag": "0003_lively_maggott",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "5",
+      "when": 1798262545395,
+      "tag": "0004_pink_blue_marvel",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "5",
+      "when": 1798263767454,
+      "tag": "0005_tan_moira_mactaggert",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "5",
+      "when": 1798264972042,
+      "tag": "0006_simple_tomorrow_man",
+      "breakpoints": true
     }
   ]
 }
