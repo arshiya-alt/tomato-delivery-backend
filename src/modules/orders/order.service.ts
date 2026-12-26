@@ -1,4 +1,4 @@
-
+import { enqueueDispatch } from "../../queues/dispatch.queue";
 import { randomUUID, createHash } from "node:crypto";
 import type { RowDataPacket } from "mysql2";
 
@@ -485,6 +485,10 @@ export const orderService = {
       );
 
       await connection.commit();
+
+      if (nextStatus==="READY"){
+        await enqueueDispatch(orderId);
+      }
 
       return {
         id: orderId,
