@@ -1,4 +1,3 @@
-import { enqueueDispatch } from "../../queues/dispatch.queue";
 import { randomUUID, createHash } from "node:crypto";
 import type { RowDataPacket } from "mysql2";
 
@@ -13,8 +12,11 @@ import {
   type OrderStatus,
 } from "./order.state-machine";
 
+import { enqueueDispatch } from "../../queues/dispatch.queue";
+import { eventPublisher } from "../../events/event.publisher";
+
 // ========================================
-// TYPES
+// DATABASE TYPES
 // ========================================
 
 type MenuRow = RowDataPacket & {
@@ -28,6 +30,16 @@ type RestaurantRow = RowDataPacket & {
   id: string;
 };
 
+type OrderRow = RowDataPacket & {
+  id: string;
+  customer_id: string;
+  restaurant_id: string;
+  rider_id: string | null;
+  status: OrderStatus;
+  payment_status: string;
+  total: string;
+};
+
 // ========================================
 // IDEMPOTENCY REQUEST HASH
 // ========================================
@@ -37,6 +49,7 @@ function createRequestHash(input: CreateOrderInput): string {
     restaurantId: input.restaurantId,
     deliveryLatitude: input.deliveryLatitude,
     deliveryLongitude: input.deliveryLongitude,
+
     items: input.items
       .map((item) => ({
         menuItemId: item.menuItemId,
@@ -57,7 +70,6 @@ function createRequestHash(input: CreateOrderInput): string {
 // ========================================
 
 export const orderService = {
-
   // ======================================
   // 1. CREATE ORDER
   // ======================================
@@ -74,14 +86,15 @@ export const orderService = {
     const lockName =
       "tomato:order:" +
       createHash("sha256")
-        .update(customerId + ":" + idempotencyKey)
+        .update(`${customerId}:${idempotencyKey}`)
         .digest("hex")
         .slice(0, 48);
 
     let lockAcquired = false;
+    let transactionStarted = false;
 
     try {
-      // Prevent concurrent requests with the same key
+      // Prevent concurrent requests with the same key.
       const [lockRows] =
         await connection.execute<RowDataPacket[]>(
           "SELECT GET_LOCK(?, 10) AS acquired",
@@ -99,8 +112,9 @@ export const orderService = {
       lockAcquired = true;
 
       await connection.beginTransaction();
+      transactionStarted = true;
 
-      // Check existing idempotency key
+      // Check whether this request was already processed.
       const existingKey =
         await orderRepository.findIdempotencyKey(
           connection,
@@ -132,6 +146,7 @@ export const orderService = {
         }
 
         await connection.commit();
+        transactionStarted = false;
 
         return {
           id: existingOrder.id,
@@ -140,10 +155,12 @@ export const orderService = {
         };
       }
 
-      // Verify restaurant
+      // Verify restaurant exists.
       const [restaurantRows] =
         await connection.execute<RestaurantRow[]>(
-          "SELECT id FROM restaurants WHERE id = ?",
+          `SELECT id
+           FROM restaurants
+           WHERE id = ?`,
           [input.restaurantId]
         );
 
@@ -155,7 +172,7 @@ export const orderService = {
         );
       }
 
-      // Combine duplicate menu items
+      // Combine duplicate menu items.
       const quantities = new Map<string, number>();
 
       for (const item of input.items) {
@@ -186,11 +203,15 @@ export const orderService = {
 
       let totalCents = 0;
 
-      // Calculate total using trusted menu prices
+      // Calculate total from trusted MySQL menu prices.
       for (const [menuItemId, quantity] of quantities) {
         const [menuRows] =
           await connection.execute<MenuRow[]>(
-            `SELECT id, restaurant_id, price, is_available
+            `SELECT
+               id,
+               restaurant_id,
+               price,
+               is_available
              FROM menu_items
              WHERE id = ?`,
             [menuItemId]
@@ -252,7 +273,7 @@ export const orderService = {
       const orderId = randomUUID();
       const total = (totalCents / 100).toFixed(2);
 
-      // Insert order
+      // Insert order.
       await connection.execute(
         `INSERT INTO orders (
           id,
@@ -274,7 +295,7 @@ export const orderService = {
         ]
       );
 
-      // Insert order items
+      // Insert order items.
       for (const item of orderItems) {
         await connection.execute(
           `INSERT INTO order_items (
@@ -295,7 +316,7 @@ export const orderService = {
         );
       }
 
-      // Save idempotency key
+      // Save idempotency key in the same transaction.
       await connection.execute(
         `INSERT INTO idempotency_keys (
           id,
@@ -315,6 +336,7 @@ export const orderService = {
       );
 
       await connection.commit();
+      transactionStarted = false;
 
       return {
         id: orderId,
@@ -323,7 +345,10 @@ export const orderService = {
       };
 
     } catch (error) {
-      await connection.rollback();
+      if (transactionStarted) {
+        await connection.rollback();
+      }
+
       throw error;
 
     } finally {
@@ -333,13 +358,19 @@ export const orderService = {
             "SELECT RELEASE_LOCK(?)",
             [lockName]
           );
+
+          connection.release();
+
         } catch (error) {
           connection.destroy();
-          throw error;
+          console.error(
+            "Failed to release idempotency lock:",
+            error
+          );
         }
+      } else {
+        connection.release();
       }
-
-      connection.release();
     }
   },
 
@@ -373,12 +404,23 @@ export const orderService = {
   ) {
     const connection = await mysqlPool.getConnection();
 
+    let transactionStarted = false;
+
+    let updatedOrder: {
+      id: string;
+      status: OrderStatus;
+      total: number;
+    };
+
+    let assignedRiderId: string | null = null;
+
     try {
       await connection.beginTransaction();
+      transactionStarted = true;
 
-      // Lock order row
+      // Lock order row.
       const [rows] =
-        await connection.execute<RowDataPacket[]>(
+        await connection.execute<OrderRow[]>(
           `SELECT *
            FROM orders
            WHERE id = ?
@@ -396,13 +438,8 @@ export const orderService = {
         );
       }
 
-      // Validate state transition
-      if (
-        !canTransition(
-          order.status as OrderStatus,
-          nextStatus
-        )
-      ) {
+      // Check legal state transition.
+      if (!canTransition(order.status, nextStatus)) {
         throw new AppError(
           409,
           "INVALID_ORDER_TRANSITION",
@@ -410,9 +447,10 @@ export const orderService = {
         );
       }
 
-      // Restaurant controls ACCEPTED and READY
+      // Restaurant controls ACCEPTED and READY.
       if (
-        ["ACCEPTED", "READY"].includes(nextStatus)
+        nextStatus === "ACCEPTED" ||
+        nextStatus === "READY"
       ) {
         const [restaurantRows] =
           await connection.execute<RowDataPacket[]>(
@@ -434,7 +472,7 @@ export const orderService = {
         }
       }
 
-      // Payment must succeed before acceptance
+      // Payment must succeed before acceptance.
       if (
         nextStatus === "ACCEPTED" &&
         order.payment_status !== "SUCCEEDED"
@@ -446,13 +484,39 @@ export const orderService = {
         );
       }
 
-      // Assigned rider controls pickup and delivery
+      // Assigned rider controls pickup and delivery.
       if (
-        ["PICKED_UP", "DELIVERED"].includes(nextStatus)
+        nextStatus === "PICKED_UP" ||
+        nextStatus === "DELIVERED"
       ) {
+        if (role !== "RIDER") {
+          throw new AppError(
+            403,
+            "FORBIDDEN",
+            "Rider authentication required"
+          );
+        }
+
+        if (!order.rider_id) {
+          throw new AppError(
+            409,
+            "RIDER_NOT_ASSIGNED",
+            "No rider is assigned to this order"
+          );
+        }
+
+        // Resolve rider profile from authenticated user.
+        const [riderRows] =
+          await connection.execute<RowDataPacket[]>(
+            `SELECT id
+             FROM riders
+             WHERE user_id = ?`,
+            [userId]
+          );
+
         if (
-          role !== "RIDER" ||
-          order.rider_id !== userId
+          riderRows.length === 0 ||
+          riderRows[0].id !== order.rider_id
         ) {
           throw new AppError(
             403,
@@ -462,7 +526,7 @@ export const orderService = {
         }
       }
 
-      // Customer or admin can cancel
+      // Customer or admin can cancel before pickup.
       if (nextStatus === "CANCELLED") {
         if (
           role !== "ADMIN" &&
@@ -476,7 +540,37 @@ export const orderService = {
         }
       }
 
-      // Update order status
+      assignedRiderId = order.rider_id;
+
+      // Release capacity on delivery or cancellation.
+      if (
+        (nextStatus === "DELIVERED" ||
+          nextStatus === "CANCELLED") &&
+        assignedRiderId
+      ) {
+        const [capacityResult] =
+          await connection.execute(
+            `UPDATE riders
+             SET active_orders = active_orders - 1
+             WHERE id = ?
+               AND active_orders > 0`,
+            [assignedRiderId]
+          );
+
+        const result = capacityResult as {
+          affectedRows: number;
+        };
+
+        if (result.affectedRows !== 1) {
+          throw new AppError(
+            409,
+            "RIDER_CAPACITY_INCONSISTENT",
+            "Rider capacity could not be released"
+          );
+        }
+      }
+
+      // Update order status.
       await connection.execute(
         `UPDATE orders
          SET status = ?
@@ -484,24 +578,57 @@ export const orderService = {
         [nextStatus, orderId]
       );
 
-      await connection.commit();
-
-      if (nextStatus==="READY"){
-        await enqueueDispatch(orderId);
-      }
-
-      return {
+      updatedOrder = {
         id: orderId,
         status: nextStatus,
         total: Number(order.total),
       };
 
+      await connection.commit();
+      transactionStarted = false;
+
     } catch (error) {
-      await connection.rollback();
+      if (transactionStarted) {
+        await connection.rollback();
+      }
+
       throw error;
 
     } finally {
       connection.release();
     }
+
+    // Publish status after successful commit.
+    // Do not roll back a committed transaction
+    // if Redis publishing fails.
+    try {
+      await eventPublisher.publishOrderStatus(
+        orderId,
+        nextStatus,
+        assignedRiderId
+      );
+    } catch (error) {
+      console.error(
+        "Failed to publish order status event:",
+        error
+      );
+    }
+
+    // Queue dispatch asynchronously when READY.
+    if (nextStatus === "READY") {
+      try {
+        await enqueueDispatch(orderId);
+      } catch (error) {
+        console.error(
+          "Failed to enqueue dispatch:",
+          error
+        );
+
+        // TODO: Replace with transactional outbox
+        // and retry reconciliation.
+      }
+    }
+
+    return updatedOrder;
   },
 };

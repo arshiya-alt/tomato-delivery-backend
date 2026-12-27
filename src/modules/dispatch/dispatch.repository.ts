@@ -4,6 +4,11 @@ import type { RowDataPacket } from "mysql2";
 import { mysqlPool } from "../../config/database";
 
 export const dispatchRepository = {
+
+  // ========================================
+  // 1. FIND READY ORDER
+  // ========================================
+
   async findReadyOrder(orderId: string) {
     const [rows] = await mysqlPool.execute<RowDataPacket[]>(
       `SELECT o.id, o.status, o.rider_id,
@@ -16,6 +21,10 @@ export const dispatchRepository = {
 
     return rows[0] ?? null;
   },
+
+  // ========================================
+  // 2. FIND AVAILABLE RIDER
+  // ========================================
 
   async findAvailableRider(riderId: string) {
     const [rows] = await mysqlPool.execute<RowDataPacket[]>(
@@ -30,19 +39,45 @@ export const dispatchRepository = {
     return rows[0] ?? null;
   },
 
+  // ========================================
+  // 3. CHECK PREVIOUS OFFER
+  // ========================================
+
+  async hasPreviousOffer(
+    orderId: string,
+    riderId: string
+  ): Promise<boolean> {
+    const [rows] = await mysqlPool.execute<RowDataPacket[]>(
+      `SELECT id
+       FROM rider_offers
+       WHERE order_id = ?
+         AND rider_id = ?
+       LIMIT 1`,
+      [orderId, riderId]
+    );
+
+    return rows.length > 0;
+  },
+
+  // ========================================
+  // 4. CREATE RIDER OFFER
+  // ========================================
+
   async createOffer(orderId: string, riderId: string) {
     const connection = await mysqlPool.getConnection();
 
     try {
       await connection.beginTransaction();
 
-      const [orders] = await connection.execute<RowDataPacket[]>(
-        `SELECT id, status, rider_id
-         FROM orders
-         WHERE id = ?
-         FOR UPDATE`,
-        [orderId]
-      );
+      // Lock the order
+      const [orders] =
+        await connection.execute<RowDataPacket[]>(
+          `SELECT id, status, rider_id
+           FROM orders
+           WHERE id = ?
+           FOR UPDATE`,
+          [orderId]
+        );
 
       const order = orders[0];
 
@@ -55,27 +90,31 @@ export const dispatchRepository = {
         return null;
       }
 
-      const [existing] = await connection.execute<RowDataPacket[]>(
-        `SELECT id
-         FROM rider_offers
-         WHERE order_id = ?
-           AND status = 'PENDING'
-         FOR UPDATE`,
-        [orderId]
-      );
+      // Check for an existing pending offer
+      const [existing] =
+        await connection.execute<RowDataPacket[]>(
+          `SELECT id
+           FROM rider_offers
+           WHERE order_id = ?
+             AND status = 'PENDING'
+           FOR UPDATE`,
+          [orderId]
+        );
 
       if (existing.length > 0) {
         await connection.rollback();
         return null;
       }
 
-      const [riders] = await connection.execute<RowDataPacket[]>(
-        `SELECT id, capacity, active_orders, status
-         FROM riders
-         WHERE id = ?
-         FOR UPDATE`,
-        [riderId]
-      );
+      // Lock the rider
+      const [riders] =
+        await connection.execute<RowDataPacket[]>(
+          `SELECT id, capacity, active_orders, status
+           FROM riders
+           WHERE id = ?
+           FOR UPDATE`,
+          [riderId]
+        );
 
       const rider = riders[0];
 
@@ -88,11 +127,32 @@ export const dispatchRepository = {
         return null;
       }
 
+      // Prevent offering the same order to the same rider twice
+      const [previousOffers] =
+        await connection.execute<RowDataPacket[]>(
+          `SELECT id
+           FROM rider_offers
+           WHERE order_id = ?
+             AND rider_id = ?
+           LIMIT 1`,
+          [orderId, riderId]
+        );
+
+      if (previousOffers.length > 0) {
+        await connection.rollback();
+        return null;
+      }
+
+      // Create the offer
       const offerId = randomUUID();
 
       await connection.execute(
         `INSERT INTO rider_offers (
-          id, order_id, rider_id, status, expires_at
+          id,
+          order_id,
+          rider_id,
+          status,
+          expires_at
         )
         VALUES (
           ?, ?, ?, 'PENDING',
@@ -108,9 +168,11 @@ export const dispatchRepository = {
         orderId,
         riderId,
       };
+
     } catch (error) {
       await connection.rollback();
       throw error;
+
     } finally {
       connection.release();
     }

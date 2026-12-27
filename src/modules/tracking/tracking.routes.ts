@@ -1,12 +1,19 @@
 import { Router } from "express";
 
+import { authenticate } from "../../middleware/auth.middleware";
+
+import { authorize } from "../../middleware/role.middleware";
+
+import { trackOrderController } from "./tracking.controller";
+
 const router = Router();
 
-router.get("/health", (_req, res) => {
-  res.status(200).json({
-    success: true,
-    message: "tracking module is available",
-  });
-});
+router.get(
+  "/:id/track",
+  authenticate,
+  authorize("CUSTOMER"),
+  trackOrderController
+);
 
 export default router;
+

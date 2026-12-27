@@ -5,10 +5,11 @@
   "main": "index.js",
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "worker":"tsx watch src/worker.ts",
+    "worker": "tsx watch src/worker.ts",
     "build": "tsc",
     "start": "node dist/server.js",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "jest --runInBand"
   },
   "keywords": [],
   "author": "",
@@ -25,6 +26,7 @@
     "ioredis": "^6.2.0",
     "jsonwebtoken": "^9.0.3",
     "mysql2": "^3.27.0",
+    "openai": "^7.82.1",
     "redis": "^6.4.0",
     "swagger-ui-express": "^5.0.1",
     "zod": "^4.6.7"
@@ -39,7 +41,8 @@
     "@types/swagger-ui-express": "^4.1.8",
     "drizzle-kit": "^0.31.11",
     "jest": "^29.7.0",
-    "ts-jest": "^29.4.15",
+    "supertest": "^7.3.2",
+    "ts-jest": "^29.4.16",
     "tsx": "^4.23.16",
     "typescript": "^5.9.3"
   }

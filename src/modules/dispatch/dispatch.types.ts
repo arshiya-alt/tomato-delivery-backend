@@ -1,3 +1,5 @@
+
+
 export type OfferStatus =
   | "PENDING"
   | "ACCEPTED"
@@ -6,6 +8,7 @@ export type OfferStatus =
 
 export interface DispatchJobData {
   orderId: string;
+  retryAttempt?: number;
 }
 
 export interface OfferExpiryJobData {
