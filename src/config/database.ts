@@ -1,3 +1,4 @@
+
 import "dotenv/config";
 
 import mysql from "mysql2/promise";
@@ -9,6 +10,9 @@ if (!process.env.DATABASE_URL) {
 
 export const mysqlPool = mysql.createPool({
   uri: process.env.DATABASE_URL,
+  ssl: {
+    rejectUnauthorized: true,
+  },
   waitForConnections: true,
   connectionLimit: 10,
 });
@@ -27,3 +31,4 @@ export const checkDatabaseConnection = async () => {
     connection.release();
   }
 };
+
