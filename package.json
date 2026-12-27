@@ -1,8 +1,8 @@
 {
   "name": "tomato",
-"engines": {
-  "node": "22.x"
-},
+  "engines": {
+    "node": "22.x"
+  },
   "version": "1.0.0",
   "description": "",
   "main": "index.js",
@@ -47,6 +47,6 @@
     "supertest": "^7.3.2",
     "ts-jest": "^29.4.16",
     "tsx": "^4.23.16",
-    "typescript": "^5.9.3"
+    "typescript": "5.9.3"
   }
 }
